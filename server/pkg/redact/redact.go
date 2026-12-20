@@ -4,6 +4,7 @@ package redact
 
 import (
 	"encoding/base64"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -172,6 +173,41 @@ func redactValue(v any, depth int) any {
 // handled at that layer, not by string replacement here.
 func Text(s string) string {
 	return redactText(s, 0)
+}
+
+var (
+	urlUserinfoRE = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@`)
+	scpUserinfoRE = regexp.MustCompile(`\b[^@\s/:]+:[^/\s?#]+@([^@\s/:]+:)`)
+)
+
+// Credentials strips URL userinfo (user[:password]@ in scheme:// URLs and
+// scp-like user[:password]@host:path remotes) anywhere in a message —
+// including git clone/fetch stderr that echoes a credentialed remote URL —
+// and then scrubs known secret patterns with Text.
+func Credentials(s string) string {
+	s = urlUserinfoRE.ReplaceAllString(s, "${1}")
+	s = scpUserinfoRE.ReplaceAllString(s, "${1}")
+	return Text(s)
+}
+
+// URL strips userinfo from a single repository URL (including scp-like
+// user:password@host:path remotes) and scrubs any token patterns.
+func URL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = nil
+		raw = u.String()
+	}
+	if at := strings.LastIndex(raw, "@"); at >= 0 {
+		prefix := raw[:at]
+		if strings.Contains(prefix, ":") && !strings.Contains(prefix, "/") {
+			raw = raw[at+1:]
+		}
+	}
+	return Credentials(raw)
 }
 
 func redactText(s string, depth int) string {

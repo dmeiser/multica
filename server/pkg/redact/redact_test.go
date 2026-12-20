@@ -527,3 +527,31 @@ func TestRedactMultipleSecrets(t *testing.T) {
 		t.Fatal("GitHub token not redacted in multi-secret text")
 	}
 }
+
+func TestCredentialsAndURL(t *testing.T) {
+	t.Parallel()
+	if got := Credentials("clone https://user:p@ss@github.com/dmeiser/multica.git failed"); strings.Contains(got, "ss@") || strings.Contains(got, "p@ss") {
+		t.Fatalf("Credentials leaked password with @: %q", got)
+	}
+	if got := Credentials("see https://github.com/dmeiser/multica?email=a@b"); got != "see https://github.com/dmeiser/multica?email=a@b" {
+		t.Fatalf("Credentials corrupted query @: %q", got)
+	}
+	if got := URL("user:secretpw@github.com:dmeiser/multica.git"); got != "github.com:dmeiser/multica.git" {
+		t.Fatalf("URL scp userinfo = %q", got)
+	}
+	if got := URL("https://user:secretpw@github.com/dmeiser/multica.git"); got != "https://github.com/dmeiser/multica.git" {
+		t.Fatalf("URL https userinfo = %q", got)
+	}
+	if got := Credentials("fatal: user:secretpw@github.com:dmeiser/multica.git"); strings.Contains(got, "secretpw") {
+		t.Fatalf("Credentials leaked scp-like userinfo: %q", got)
+	}
+	if got := Credentials("fatal: user:p@ss@github.com:dmeiser/multica.git"); strings.Contains(got, "ss@") || strings.Contains(got, "p@ss") {
+		t.Fatalf("Credentials leaked scp-like password containing @: %q", got)
+	}
+	if got := Credentials("From:user@example.com"); got != "From:user@example.com" {
+		t.Fatalf("Credentials corrupted email-like text: %q", got)
+	}
+	if got := URL("https://host/path?email=a:b@c"); got != "https://host/path?email=a:b@c" {
+		t.Fatalf("URL corrupted query fragment: %q", got)
+	}
+}

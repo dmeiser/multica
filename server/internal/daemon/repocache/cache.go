@@ -422,21 +422,21 @@ func (c *Cache) SyncContext(ctx context.Context, workspaceID string, repos []Rep
 		}
 		if isBareRepo(barePath) {
 			// Already cached — fetch latest.
-			c.logger.Info("repo cache: fetching", "url", repo.URL, "path", barePath)
+			c.logger.Info("repo cache: fetching", "url", redact.URL(repo.URL), "path", barePath)
 			c.configureRepoCABundleLogged(ctx, barePath)
 			if err := gitFetchContext(ctx, barePath); err != nil {
-				c.logger.Warn("repo cache: fetch failed", "url", repo.URL, "error", err)
+				c.logger.Warn("repo cache: fetch failed", "url", redact.URL(repo.URL), "error", redact.Credentials(err.Error()))
 				if firstErr == nil {
-					firstErr = err
+					firstErr = redactedCacheError{err}
 				}
 			}
 		} else {
 			// Not cached — bare clone.
-			c.logger.Info("repo cache: cloning", "url", repo.URL, "path", barePath)
+			c.logger.Info("repo cache: cloning", "url", redact.URL(repo.URL), "path", barePath)
 			if err := gitCloneBareContext(ctx, repo.URL, barePath); err != nil {
-				c.logger.Error("repo cache: clone failed", "url", repo.URL, "error", err)
+				c.logger.Error("repo cache: clone failed", "url", redact.URL(repo.URL), "error", redact.Credentials(err.Error()))
 				if firstErr == nil {
-					firstErr = err
+					firstErr = redactedCacheError{err}
 				}
 			}
 		}
@@ -444,6 +444,15 @@ func (c *Cache) SyncContext(ctx context.Context, workspaceID string, repos []Rep
 	}
 	return firstErr
 }
+
+// redactedCacheError scrubs credentials from git stderr echoed in Error()
+// while preserving the wrapped cause for errors.Is / errors.As.
+type redactedCacheError struct {
+	err error
+}
+
+func (e redactedCacheError) Error() string { return redact.Credentials(e.err.Error()) }
+func (e redactedCacheError) Unwrap() error { return e.err }
 
 // Lookup returns the local bare clone path for a repo URL within a workspace.
 // Returns "" if not cached.
@@ -928,7 +937,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%w: %s", ErrRepoBusy, params.RepoURL)
+			return nil, fmt.Errorf("%w: %s", ErrRepoBusy, redact.URL(params.RepoURL))
 		}
 		return nil, err
 	}
@@ -941,7 +950,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 		return nil, err
 	}
 	if !isBareRepo(barePath) {
-		return nil, fmt.Errorf("repo not found in cache: %s (workspace: %s)", params.RepoURL, params.WorkspaceID)
+		return nil, fmt.Errorf("repo not found in cache: %s (workspace: %s)", redact.URL(params.RepoURL), params.WorkspaceID)
 	}
 
 	// Stamp before doing the work, not after: a task asking for a worktree is
@@ -963,10 +972,10 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 		// Non-fatal: preserve cached state and continue. The agent will
 		// receive an older snapshot than the remote head, so the result
 		// carries the error back to the CLI as well as the daemon log.
-		fetchErr = redact.Text(err.Error())
+		fetchErr = redact.Credentials(err.Error())
 		c.logger.Warn("repo checkout: fetch failed, agent will see possibly stale code",
-			"url", params.RepoURL,
-			"error", err,
+			"url", redact.URL(params.RepoURL),
+			"error", redact.Credentials(err.Error()),
 		)
 	}
 	if err := ctx.Err(); err != nil {
@@ -995,7 +1004,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 	// explicit error before reaching here, so this branch only fires for the
 	// default-branch case.
 	if baseRef == "" {
-		return nil, fmt.Errorf("cannot resolve default branch for %s: bare cache at %s has no usable refs (origin/* is empty or ambiguous and bare HEAD has no match). The cache may be corrupted; delete it and retry", params.RepoURL, barePath)
+		return nil, fmt.Errorf("cannot resolve default branch for %s: bare cache at %s has no usable refs (origin/* is empty or ambiguous and bare HEAD has no match). The cache may be corrupted; delete it and retry", redact.URL(params.RepoURL), barePath)
 	}
 
 	// Build branch name: agent/{sanitized-name}/{task-id}
@@ -1011,7 +1020,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 			return nil, fmt.Errorf("move orphaned worktree aside: %w", err)
 		}
 		c.logger.Warn("repo checkout: moved orphaned worktree aside",
-			"url", params.RepoURL,
+			"url", redact.URL(params.RepoURL),
 			"path", worktreePath,
 			"reason", reason,
 			"moved_to", movedTo,
@@ -1023,7 +1032,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 	// another repository's checkout must be refused before any of them runs.
 	if other := otherRepoCheckout(ctx, barePath, worktreePath); other != "" {
 		return nil, fmt.Errorf("%w: %s already holds %s, not %s; run the checkout from a different directory",
-			ErrCheckoutPathTaken, worktreePath, other, redact.Text(params.RepoURL))
+			ErrCheckoutPathTaken, worktreePath, redact.Credentials(other), redact.URL(params.RepoURL))
 	}
 
 	// Once a workdir has moved to isolated metadata, keep using that safer
@@ -1116,7 +1125,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 	}
 
 	c.logger.Info("repo checkout: worktree created",
-		"url", params.RepoURL,
+		"url", redact.URL(params.RepoURL),
 		"path", worktreePath,
 		"branch", actualBranch,
 		"base", baseRef,
@@ -1135,7 +1144,7 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 func (c *Cache) logCheckoutReady(msg, repoURL, baseRef string, result *WorktreeResult) {
 	if result.Kept != "" {
 		c.logger.Info("repo checkout: existing checkout kept",
-			"url", repoURL,
+			"url", redact.URL(repoURL),
 			"path", result.Path,
 			"branch", result.BranchName,
 			"reason", result.Kept,
@@ -1145,7 +1154,7 @@ func (c *Cache) logCheckoutReady(msg, repoURL, baseRef string, result *WorktreeR
 		return
 	}
 	c.logger.Info(msg,
-		"url", repoURL,
+		"url", redact.URL(repoURL),
 		"path", result.Path,
 		"branch", result.BranchName,
 		"base", baseRef,
@@ -1265,7 +1274,7 @@ func otherRepoCheckout(ctx context.Context, barePath, path string) string {
 	if isIsolatedCheckoutContext(ctx, path) {
 		origin, err := isolatedCheckoutOriginContext(ctx, path)
 		if err == nil && !isolatedOriginCachedAt(origin, barePath) {
-			return "a checkout of " + redact.Text(origin)
+			return "a checkout of " + redact.URL(origin)
 		}
 	}
 	return ""
